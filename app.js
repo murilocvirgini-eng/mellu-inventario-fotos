@@ -23,7 +23,7 @@ async function addPhotos(event){const files=Array.from(event.target.files||[]);i
 function renderPhotos(){$("previews").replaceChildren();photos.forEach((src,index)=>{const item=document.createElement("div");item.className="preview";const img=document.createElement("img");img.src=src;img.alt="Foto "+(index+1)+" da embalagem";const remove=document.createElement("button");remove.type="button";remove.textContent="×";remove.setAttribute("aria-label","Remover foto "+(index+1));remove.disabled=processing;remove.onclick=()=>{photos.splice(index,1);invalidate();renderPhotos();status("analysisStatus","Fotos alteradas. Leia novamente para atualizar os dados.");};item.append(img,remove);$("previews").append(item);});}
 async function analyze(){if(processing||!photos.length)return;processing=true;invalidate();renderPhotos();status("analysisStatus","Lendo "+photos.length+" foto(s). Aguarde a identificação do produto…","busy");try{const send=(payload,options)=>postAnalysis(payload,{
  ...options,
- onRetry:({attempt,attempts})=>status("analysisStatus","A leitura está demorando. Retomando automaticamente ("+attempt+"/"+attempts+")…","busy"),
+ onRetry:({attempt,attempts,code})=>status("analysisStatus",code==="ai_authorization"?"Retomando o acesso à IA automaticamente ("+attempt+"/"+attempts+")…":"A leitura está demorando. Retomando automaticamente ("+attempt+"/"+attempts+")…","busy"),
  validate:result=>payload.stage==="extract"?typeof result.batch_id==="string":typeof result.analysis_id==="string"&&!!result.product
 });
  const batch_ids=await readPhotoUploads(photos,{send,cache:batchCache,

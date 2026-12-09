@@ -22,6 +22,7 @@ export async function postAnalysis(payload,{fetchImpl=fetch,wait=sleep,onRetry=(
    if(!response.ok){
     const error=new Error(result?.error||(transient.has(response.status)?"O serviço demorou para responder. Suas fotos foram preservadas.":"Não foi possível concluir esta leitura."));
     error.retryable=result?.retryable===false?false:transient.has(response.status)||result?.retryable===true;
+    error.code=result?.code;
     const after=Number(response.headers?.get("Retry-After"));error.delay=Number.isFinite(after)&&after>0?Math.min(after*1000,10000):null;
     throw error;
    }
@@ -30,46 +31,57 @@ export async function postAnalysis(payload,{fetchImpl=fetch,wait=sleep,onRetry=(
   }catch(error){
    const retryable=error.retryable===true||(retryConnection&&error instanceof AnalysisConnectionError)||["TimeoutError","AbortError"].includes(error.name);
    if(!retryable||attempt===attempts)throw error;
-   onRetry({attempt:attempt+1,attempts});
-   await wait(error.delay??attempt*1000);
+   onRetry({attempt:attempt+1,attempts,code:error.code});
+   await wait(error.delay??attempt*1000+Math.floor(Math.random()*300));
   }
  }
 }
 export async function readPhotoBatches(photos,{send,cache=new Map(),onProgress=()=>{},keyOf=async photo=>{
  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(photo));
  return "photo:"+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
-},concurrency=3}){
+},concurrency=3,batchSize=1}){
  const ids=new Array(photos.length),inflight=new Map(),errors=[];
  let next=0,completed=0;
  async function worker(){
   while(next<photos.length){
-   const index=next++;
+   const start=next;
+   next+=batchSize;
+   const indexes=Array.from({length:Math.min(batchSize,photos.length-start)},(_,i)=>start+i);
    try{
-    const key=await keyOf(photos[index]);
-    if(cache.has(key)){ids[index]=cache.get(key);}
-    else{
-     if(!inflight.has(key)){
-      const pending=send({stage:"extract",images:[photos[index]]}).then(batch=>{if(typeof batch.batch_id!=="string")throw Error("Leitura incompleta da foto.");cache.set(key,batch.batch_id);return batch.batch_id;});
-      inflight.set(key,pending);
+    const keys=await Promise.all(indexes.map(index=>keyOf(photos[index])));
+    const uniquePhotos=new Map(keys.map((key,i)=>[key,photos[indexes[i]]]));
+    const groupKeys=[...uniquePhotos.keys()].sort();
+    const cacheKey=groupKeys.length===1?groupKeys[0]:"group:"+JSON.stringify(groupKeys);
+    let id=cache.get(cacheKey);
+    if(!id){
+     if(!inflight.has(cacheKey)){
+      const pending=send({stage:"extract",images:[...uniquePhotos.values()]}).then(batch=>{
+       if(typeof batch.batch_id!=="string")throw Error("Leitura incompleta das fotos.");
+       cache.set(cacheKey,batch.batch_id);
+       return batch.batch_id;
+      });
+      inflight.set(cacheKey,pending);
      }
-     ids[index]=await inflight.get(key);
+     id=await inflight.get(cacheKey);
     }
-    completed++;onProgress({completed,total:photos.length});
+    indexes.forEach(index=>{ids[index]=id;});
+    completed+=indexes.length;
+    onProgress({completed,total:photos.length});
    }catch(error){errors.push(error);}
   }
  }
- await Promise.all(Array.from({length:Math.min(concurrency,photos.length)},worker));
+ await Promise.all(Array.from({length:Math.min(concurrency,Math.ceil(photos.length/batchSize))},worker));
  if(errors.length)throw errors[0];
  return ids;
 }
 
 export async function readPhotoUploads(photos,{send,cache=new Map(),onProgress,onReconnect,keyOf}){
- const options={cache,onProgress,keyOf};
+ const options={cache,onProgress,keyOf,concurrency:1,batchSize:3};
  try{
   return await readPhotoBatches(photos,{...options,send:payload=>send(payload,{retryConnection:false})});
  }catch(error){
   if(!(error instanceof AnalysisConnectionError))throw error;
   onReconnect?.();
-  return readPhotoBatches(photos,{...options,send,concurrency:1});
+  return readPhotoBatches(photos,{...options,send,concurrency:1,batchSize:1});
  }
 }

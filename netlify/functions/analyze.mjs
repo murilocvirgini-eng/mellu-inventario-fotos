@@ -146,7 +146,8 @@ export default async(req,context)=>{
  if(!Number.isFinite(upstreamStatus)){
   try{const detail=JSON.parse(e.message);upstreamStatus=Number(detail.error?.code);}catch{}
  }
- if([401,403].includes(upstreamStatus))return json({error:"O serviço de IA recusou a autorização de acesso. É necessário verificar a configuração da IA no servidor. Suas fotos continuam na tela.",code:"ai_authorization",retryable:false},502);
+ if(upstreamStatus===401)return json({error:"A autorização temporária da IA falhou. A leitura será retomada automaticamente; suas fotos continuam aqui.",code:"ai_authorization",retryable:true},503);
+ if(upstreamStatus===403)return json({error:"O serviço de IA recusou a autorização de acesso. É necessário verificar a configuração da IA no servidor. Suas fotos continuam na tela.",code:"ai_authorization",retryable:false},502);
  const temporary=[408,425,429,500,502,503,504].includes(upstreamStatus)||["TimeoutError","AbortError","TypeError"].includes(e.name);
  if(temporary)return json({error:"Falha de conexão ou serviço Gemini temporariamente indisponível. Suas fotos foram preservadas; tente novamente.",code:"connection",retryable:true},upstreamStatus===429?429:503);
  if(e instanceof SyntaxError)return json({error:"A IA respondeu, mas não foi possível interpretar a resposta. Suas fotos foram preservadas; tente novamente.",code:"recognition_response",retryable:true},502);

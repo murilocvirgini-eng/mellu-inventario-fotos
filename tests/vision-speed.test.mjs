@@ -14,9 +14,9 @@ test("default extraction uses minimal-thinking Flash Lite",async()=>{const s=set
 for(const providerError of [{status:401,message:"Unauthorized"},{statusCode:403,message:"Forbidden"},{message:JSON.stringify({error:{code:401,status:"Unauthorized"}})}]){
  test("provider authorization error gives an actionable message without blaming photos "+JSON.stringify(providerError),async()=>{
   const s=setup(providerError),r=await s.run({stage:"extract",images:["image"]}),v=await r.json();
-  assert.equal(r.status,502);
+  assert.equal(r.status,providerError.statusCode===403?502:503);
   assert.equal(v.code,"ai_authorization");
-  assert.equal(v.retryable,false);
+  assert.equal(v.retryable,providerError.statusCode!==403);
   assert.match(v.error,/autorização/);
   assert.equal(s.writes.length,0);
  });
