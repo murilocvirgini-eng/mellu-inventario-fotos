@@ -26,11 +26,11 @@ export default async(req,context)=>{
  const record=old?(Object.hasOwn(d,"validity")?{...old,product:{...old.product,validity}}:old):{...analysis,product,request_id:d.request_id,analysis_id:d.analysis_id,quantity:d.quantity,location:d.location.trim(),status:"pending",created_at:new Date().toISOString()};
  await store.setJSON(key,record);
  const sheetsURL=process.env.MELLU_SHEETS_URL||"https://script.google.com/macros/s/AKfycbz6104ODjZ88oS9FD0Sb_9CIh2qtzz3vLCbDqCTPvQM3-ZTMHrimfM1XnRDAEUqUjSK/exec";
- const response=await fetch(sheetsURL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({request_id:d.request_id,codigo:record.product.barcode||"INTERNO: "+record.product.internal_code,nome:record.product.name,validade:record.product.validity,estoque_real:d.quantity,estoque_sistema:stock[record.product.barcode]?.stock??"",localizacao:record.location}),signal:AbortSignal.timeout(20000)});
+ const response=await fetch(sheetsURL,{method:"POST",headers:{"Content-Type":"text/plain"},body:JSON.stringify({request_id:d.request_id,codigo:record.product.barcode||"INTERNO: "+record.product.internal_code,nome:record.product.name,validade:record.product.validity,estoque_real:d.quantity,estoque_sistema:stock[record.product.barcode]?.stock??"",localizacao:record.location}),signal:AbortSignal.timeout(45000)});
  const r=await response.json();
  if(!r.ok||r.request_id!==d.request_id||!r.pagina1||!r.historico)throw Error(r.message||"A planilha ainda não confirmou as duas abas. Tente reenviar.");
  await store.setJSON(key,{...record,status:"confirmed",confirmed_at:new Date().toISOString()});
- return json({request_id:d.request_id,pagina1:true,historico:true});
+ return json({request_id:d.request_id,pagina1:true,historico:true,quantidade:d.quantity,linha:r.linha,historico_linha:r.historico_linha});
  }catch(e){
  console.error("save_count_error",e.name,e.message);
  const message=["TimeoutError","AbortError"].includes(e.name)?"O Google demorou para confirmar. A contagem está guardada e será reenviada automaticamente.":e instanceof TypeError?"A conexão com a planilha foi interrompida. A contagem está guardada e será reenviada automaticamente.":e instanceof SyntaxError?"O Google retornou uma resposta incompleta. A contagem está guardada e será reenviada automaticamente.":e.message||"Não foi possível confirmar. Tente reenviar.";
