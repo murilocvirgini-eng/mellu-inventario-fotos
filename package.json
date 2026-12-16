@@ -4,12 +4,16 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "build:cloudflare": "node build.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
     "@netlify/blobs": "^11.1.6",
     "@zxing/library": "^0.23.0",
     "jpeg-js": "^0.4.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
   }
 }
