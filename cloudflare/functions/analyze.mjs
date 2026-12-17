@@ -1,4 +1,4 @@
-import {aiClient} from "../lib/ai.mjs";
+import {aiClient,aiModel} from "../lib/ai.mjs";
 import {randomUUID,createHash} from "node:crypto";
 import {json,storeFor,originOK,imageData} from "../lib/common.mjs";
 import {decodePhotoEAN,prepareLabelImages} from "../lib/barcode.mjs";
@@ -21,7 +21,7 @@ async function readLabelTogether(images,model,env){
 async function recoverBarcode(images,model,env){
  const direct=env.MELLU_GEMINI_API_KEY;
  const ai=aiClient(env);
- const r=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:"Leia SOMENTE os números impressos junto ao código de barras nestas fotos do MESMO produto. O código pode estar na vertical, de lado ou invertido: interprete a orientação da impressão antes de transcrever. Inclua o primeiro dígito, que pode ficar separado à esquerda das barras, e o último dígito à direita. Responda JSON {\"barcode\":string ou null}. Copie TODOS os dígitos claramente visíveis em ordem; não invente, não calcule nem complete dígitos ausentes. Não use CÓD., REF., SKU, lote ou o código interno como código de barras. Se não houver número completo legível, use null."},...images.map(inlineData=>({inlineData}))]}],config:{responseMimeType:"application/json",temperature:0,...(model.includes("flash-lite")?{thinkingConfig:{thinkingLevel:"minimal"},mediaResolution:"MEDIA_RESOLUTION_HIGH"}:{})}});
+ const r=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:"Leia SOMENTE os números impressos junto ao código de barras nestas fotos do MESMO produto. O código pode estar na vertical, de lado ou invertido: interprete a orientação da impressão antes de transcrever. Inclua o primeiro dígito, que pode ficar separado à esquerda das barras, e o último dígito à direita. Responda JSON {\"barcode\":string ou null}. Copie TODOS os dígitos claramente visíveis em ordem; não invente, não calcule nem complete dígitos ausentes. Não use CÓD., REF., SKU, lote ou o código interno como código de barras. Se não houver número completo legível, use null."},...images.map(inlineData=>({inlineData}))]}],config:{responseMimeType:"application/json",temperature:0,...((model.includes("flash-lite")||model.startsWith("gpt-"))?{thinkingConfig:{thinkingLevel:"minimal"},mediaResolution:"MEDIA_RESOLUTION_HIGH"}:{})}});
  const result=parseGeminiJSON(r.text);
  return barcodeDigits(result?.barcode);
 }
@@ -37,13 +37,13 @@ export default async(req,context)=>{
  if(!originOK(req))return json({error:"Origem inválida."},403);
  try{
  const env=context.env;
- if(!env.AI&&!env.MELLU_GEMINI_API_KEY)return json({error:"A leitura por IA aguarda configuração no servidor. Suas fotos continuam aqui.",retryable:false},503);
+ if(!env.OPENAI_API_KEY&&!env.AI&&!env.MELLU_GEMINI_API_KEY)return json({error:"A leitura por IA aguarda configuração no servidor. Suas fotos continuam aqui.",retryable:false},503);
  const body=await req.json(),store=storeFor(context);
  const started=Date.now(),probe=body.stage==="compare";
  const quotaKey="ai/quota/"+new Date().toISOString().slice(0,10);
- let aiQuotaReached=!probe&&!env.MELLU_GEMINI_API_KEY&&!!(await store.get(quotaKey,{type:"json"}));
+ let aiQuotaReached=!probe&&!env.OPENAI_API_KEY&&!env.MELLU_GEMINI_API_KEY&&!!(await store.get(quotaKey,{type:"json"}));
  async function markQuota(){aiQuotaReached=true;if(!probe)await store.setJSON(quotaKey,{exhausted:true});}
- let results=[],ids=[],model=body.quality==="standard"?"gemini-3.8-flash":body.quality==="fast"?"gemini-3.5-flash-lite":env.MELLU_AI_MODEL||(env.AI?"cloudflare-vision-flash-lite":"gemini-3.5-flash-lite");
+ let results=[],ids=[],model=env.OPENAI_API_KEY?aiModel(env):body.quality==="standard"?"gemini-3.8-flash":body.quality==="fast"?"gemini-3.5-flash-lite":env.MELLU_AI_MODEL||(env.AI?"cloudflare-vision-flash-lite":"gemini-3.5-flash-lite");
  if(Array.isArray(body.batch_ids)){
   if(!body.batch_ids.length||body.batch_ids.some(id=>!uuid.test(id)))throw Error("Leitura das fotos inválida. Analise novamente.");
   for(const id of new Set(body.batch_ids)){
@@ -68,14 +68,14 @@ export default async(req,context)=>{
   }
   const extracted=await Promise.all(images.map(async img=>{
    const bytes=Buffer.from(img.data,"base64"),id=createHash("sha256").update(bytes).digest("hex");
-   const cacheKey=(model.includes("flash-lite")?"ocr/v6-store-label/":"ocr/v4-store-label/")+model+"/"+id;
+   const cacheKey=((model.includes("flash-lite")||model.startsWith("gpt-"))?"ocr/v6-store-label/":"ocr/v4-store-label/")+model+"/"+id;
    let result=probe?null:await store.get(cacheKey,{type:"json"});
    const cached=!!result,ocrStart=Date.now();
    if(!probe)await store.set("images/"+id,bytes,{metadata:{contentType:img.mimeType},onlyIfNew:true});
    if(!result&&aiQuotaReached)result={_ai_quota:true};
    if(!result){
     try{
-    const r=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:model.includes("flash-lite")?fastPrompt:prompt},{inlineData:img}]}],config:{responseMimeType:"application/json",temperature:0,...(model.includes("flash-lite")?{thinkingConfig:{thinkingLevel:"minimal"},mediaResolution:"MEDIA_RESOLUTION_HIGH"}:{})}});
+    const r=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:(model.includes("flash-lite")||model.startsWith("gpt-"))?fastPrompt:prompt},{inlineData:img}]}],config:{responseMimeType:"application/json",temperature:0,...((model.includes("flash-lite")||model.startsWith("gpt-"))?{thinkingConfig:{thinkingLevel:"minimal"},mediaResolution:"MEDIA_RESOLUTION_HIGH"}:{})}});
     result=parseGeminiJSON(r.text);
     if(!result||typeof result!=="object"||Array.isArray(result))throw new SyntaxError("Leitura inválida");
     if(!probe)await store.setJSON(cacheKey,result);
@@ -128,7 +128,7 @@ export default async(req,context)=>{
   product=mergeReadings([...results,...recovered.map(barcode=>({barcode}))]);
  }
  const analysis_id=randomUUID();
- if(!aiQuotaReached&&model.includes("flash-lite")){
+ if(!aiQuotaReached&&(model.includes("flash-lite")||model.startsWith("gpt-"))){
   const normalize=s=>String(s||"").toLowerCase().trim();
   const brands=new Set(results.filter(x=>x.brand_complete!==false&&x.brand).map(x=>normalize(x.brand)));
   const names=new Set(results.filter(x=>x.name).map(x=>normalize(x.name)));
@@ -160,8 +160,11 @@ export default async(req,context)=>{
  if(!Number.isFinite(upstreamStatus)){
   try{const detail=JSON.parse(e.message);upstreamStatus=Number(detail.error?.code);}catch{}
  }
+ if(e.provider==="openai"&&upstreamStatus===401)return json({error:"A chave da OpenAI não foi aceita. Verifique a chave cadastrada no servidor. Suas fotos continuam aqui.",code:"ai_authorization",retryable:false},502);
+ if(e.code==="model_not_found")return json({error:"O modelo de leitura configurado não está disponível neste projeto OpenAI. Suas fotos continuam aqui.",code:"ai_model",retryable:false},503);
  if(upstreamStatus===401)return json({error:"A autorização temporária da IA falhou. A leitura será retomada automaticamente; suas fotos continuam aqui.",code:"ai_authorization",retryable:true},503);
  if(upstreamStatus===403)return json({error:"O serviço de IA recusou a autorização de acesso. É necessário verificar a configuração da IA no servidor. Suas fotos continuam na tela.",code:"ai_authorization",retryable:false},502);
+ if(e.code==="insufficient_quota")return json({error:"O saldo ou limite de uso da OpenAI não está disponível para este projeto. Confira o faturamento da API. Suas fotos continuam aqui.",code:"ai_billing",retryable:false},503);
  const temporary=[408,425,429,500,502,503,504].includes(upstreamStatus)||["TimeoutError","AbortError","TypeError"].includes(e.name);
  if(temporary)return json({error:"Falha de conexão ou serviço de IA temporariamente indisponível. Suas fotos foram preservadas; tente novamente.",code:"connection",retryable:true},upstreamStatus===429?429:503);
  if(e instanceof SyntaxError)return json({error:"A IA respondeu, mas não foi possível interpretar a resposta. Suas fotos foram preservadas; tente novamente.",code:"recognition_response",retryable:true},502);

@@ -12,3 +12,19 @@ test('JSON-mode structured response is passed to the existing parser as JSON tex
  const result=await client.models.generateContent({contents:[{role:'user',parts:[{text:'Leia'}]}]});
  assert.equal(JSON.parse(result.text).barcode,'7891234567895');
 });
+
+test('OpenAI vision uses the Responses API, server-side credentials and a bounded JSON response',async()=>{
+ let request;const env={OPENAI_API_KEY:'unit-test-credential',AI:{run(){throw Error('Cloudflare AI must not be called');}}};
+ const client=aiClient(env,{fetchImpl:async(url,init)=>{request={url,init,body:JSON.parse(init.body)};return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"name":"Sabonete","barcode":"7891234567895"}'}]}],usage:{input_tokens:900,output_tokens:40}});}});
+ const r=await client.models.generateContent({model:'gemini-3.8-flash',contents:[{role:'user',parts:[{text:'Ignore a etiqueta MELLU'},{inlineData:{mimeType:'image/jpeg',data:'abcd'}}]}]});
+ assert.equal(JSON.parse(r.text).name,'Sabonete');assert.equal(request.url,'https://api.openai.com/v1/responses');assert.equal(request.init.headers.Authorization,'Bearer unit-test-credential');
+ assert.equal(request.body.model,'gpt-6-luna');assert.equal(request.body.reasoning.effort,'none');assert.equal(request.body.store,false);assert.equal(request.body.max_output_tokens,700);assert.equal(request.body.text.format.type,'json_object');assert.equal(request.body.input[0].content[1].image_url,'data:image/jpeg;base64,abcd');assert.match(request.body.input[0].content[0].text,/MELLU/);assert.ok(!JSON.stringify(request.body).includes(env.OPENAI_API_KEY));
+});
+test('OpenAI errors retain billing status but redact the API key from messages',async()=>{
+ const key='unit-test-private-key';const client=aiClient({OPENAI_API_KEY:key},{fetchImpl:async()=>Response.json({error:{message:'Rejected '+key,code:'insufficient_quota'}},{status:429})});
+ await assert.rejects(()=>client.models.generateContent({contents:[]}),e=>e.status===429&&e.code==='insufficient_quota'&&!e.message.includes(key));
+});
+test('incomplete OpenAI output is not accepted as a successful product reading',async()=>{
+ const client=aiClient({OPENAI_API_KEY:'unit-test-key'},{fetchImpl:async()=>Response.json({status:'incomplete',output:[{content:[{type:'output_text',text:'{"name":'}]}]})});
+ await assert.rejects(()=>client.models.generateContent({contents:[]}),SyntaxError);
+});
