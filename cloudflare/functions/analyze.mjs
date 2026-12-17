@@ -3,6 +3,8 @@ import {randomUUID,createHash} from "node:crypto";
 import {json,storeFor,originOK,imageData} from "../lib/common.mjs";
 import {decodePhotoEAN,prepareLabelImages} from "../lib/barcode.mjs";
 import {mergeReadings,validEAN,barcodeDigits} from "../lib/recognition.mjs";
+const quotaMessage="A cota gratuita diária da IA foi esgotada. Preencha ou confira os dados manualmente para continuar; as fotos e a contagem podem ser salvas normalmente.";
+const quotaError=e=>Number(e?.code)===4006||/4006:|daily free allocation|daily.*neuron|neuron.*daily/i.test(String(e?.message||""));
 const uuid=/^[a-f0-9-]{36}$/i;
 const prompt="A loja se chama MELLU e coloca etiquetas de preço próprias nas embalagens. Ignore a palavra MELLU, o logotipo MELLU COSMÉTICOS e os preços dessas etiquetas ao identificar o produto. MELLU nunca deve ser retornado como marca, nome, linha ou variante. Leia a marca e o nome originais impressos na embalagem pelo fabricante. Se a etiqueta esconder esses dados e eles não estiverem visíveis em outra foto, retorne null nos respectivos campos, sem usar o nome da loja nem inventar informações. Leia esta foto de UMA embalagem. Extraia somente informações claramente visíveis, sem completar letras ou números cortados. Responda JSON: {\"brand\":marca ou null,\"name\":nome comercial/tipo E linha do produto, copiando os dois textos, ou null,\"specifications\":variante essencial de identificação, como fragrância ou cor, ou null,\"content\":peso ou volume líquido com unidade, por exemplo 500 g ou 200 ml, ou null,\"barcode\":dígitos impressos abaixo das barras, como string, ou null,\"internal_code\":código interno/SKU claramente impresso que não seja o código de barras, como string, ou null,\"validity\":validade como impressa ou null}. A descrição será marca + nome + variante + peso/volume. Priorize o rótulo FRONTAL para marca, nome e variante; use outras faces para completar peso/volume. Não use fabricante/distribuidor/endereço como nome, não inclua propaganda, benefícios, ingredientes extensos, lote, composição, número de aplicações nem validade na descrição. Preserve todos os dígitos e zeros iniciais do código; se somente parte dos dígitos estiver legível, copie exatamente essa parte, sem completar. Não confunda fabricação ou lote com validade. Nunca classifique lote, fabricação ou validade como código interno. O código de barras pode estar de lado ou invertido: leia na orientação correta. Inclua o primeiro dígito separado à esquerda das barras e o último à direita; não confunda o código interno com EAN/UPC.";
 const fastPrompt=prompt+" Inclua também brand_complete (booleano). Para brand, copie somente o logotipo inteiro: se o começo ou o fim da palavra estiver cortado, oculto pela curvatura ou sem leitura segura, use brand=null e brand_complete=false. Quando o logotipo estiver inteiro, brand_complete=true. Inclua sufixos do próprio logotipo, como PRO. Não complete a marca por semelhança ou memória.";
@@ -38,6 +40,9 @@ export default async(req,context)=>{
  if(!env.AI&&!env.MELLU_GEMINI_API_KEY)return json({error:"A leitura por IA aguarda configuração no servidor. Suas fotos continuam aqui.",retryable:false},503);
  const body=await req.json(),store=storeFor(context);
  const started=Date.now(),probe=body.stage==="compare";
+ const quotaKey="ai/quota/"+new Date().toISOString().slice(0,10);
+ let aiQuotaReached=!probe&&!env.MELLU_GEMINI_API_KEY&&!!(await store.get(quotaKey,{type:"json"}));
+ async function markQuota(){aiQuotaReached=true;if(!probe)await store.setJSON(quotaKey,{exhausted:true});}
  let results=[],ids=[],model=body.quality==="standard"?"gemini-3.8-flash":body.quality==="fast"?"gemini-3.5-flash-lite":env.MELLU_AI_MODEL||(env.AI?"cloudflare-vision-flash-lite":"gemini-3.5-flash-lite");
  if(Array.isArray(body.batch_ids)){
   if(!body.batch_ids.length||body.batch_ids.some(id=>!uuid.test(id)))throw Error("Leitura das fotos inválida. Analise novamente.");
@@ -45,6 +50,7 @@ export default async(req,context)=>{
    const batch=await store.get("batches/"+id,{type:"json"});
    if(!batch)throw Error("Leitura das fotos não encontrada. Analise novamente.");
    results.push(...batch.results);ids.push(...batch.photos);model=batch.model;
+   if(batch.results.some(r=>r._ai_quota))aiQuotaReached=true;
   }
  }else{
   if(!Array.isArray(body.images)||!body.images.length)throw Error("Envie fotos da embalagem.");
@@ -65,11 +71,15 @@ export default async(req,context)=>{
    const cacheKey=(model.includes("flash-lite")?"ocr/v6-store-label/":"ocr/v4-store-label/")+model+"/"+id;
    let result=probe?null:await store.get(cacheKey,{type:"json"});
    const cached=!!result,ocrStart=Date.now();
+   if(!probe)await store.set("images/"+id,bytes,{metadata:{contentType:img.mimeType},onlyIfNew:true});
+   if(!result&&aiQuotaReached)result={_ai_quota:true};
    if(!result){
+    try{
     const r=await ai.models.generateContent({model,contents:[{role:"user",parts:[{text:model.includes("flash-lite")?fastPrompt:prompt},{inlineData:img}]}],config:{responseMimeType:"application/json",temperature:0,...(model.includes("flash-lite")?{thinkingConfig:{thinkingLevel:"minimal"},mediaResolution:"MEDIA_RESOLUTION_HIGH"}:{})}});
     result=parseGeminiJSON(r.text);
     if(!result||typeof result!=="object"||Array.isArray(result))throw new SyntaxError("Leitura inválida");
     if(!probe)await store.setJSON(cacheKey,result);
+    }catch(e){if(!quotaError(e))throw e;await markQuota();result={_ai_quota:true};}
    }
    const decoded=decodePhotoEAN(bytes,img.mimeType);
    if(decoded){
@@ -78,7 +88,7 @@ export default async(req,context)=>{
     result={...result,barcode:decoded,barcode_candidates:candidates,barcode_conflict:candidates.filter(validEAN).some(code=>code!==decoded)};
    }
    console.info("vision_timing",JSON.stringify({model,cached,ms:Date.now()-ocrStart}));
-   if(!probe)await store.set("images/"+id,bytes,{metadata:{contentType:img.mimeType},onlyIfNew:true});
+
    return {result,id};
   }));
   results=extracted.map(x=>x.result);ids=extracted.map(x=>x.id);
@@ -89,7 +99,7 @@ export default async(req,context)=>{
   }
  }
  let product=mergeReadings(results);
- if(product.barcode_status!=="validated"){
+ if(!aiQuotaReached&&product.barcode_status!=="validated"){
   const photoIds=[...new Set(ids)];
   const key="barcode-recovery/v1/"+model+"/"+createHash("sha256").update(photoIds.join("|")).digest("hex");
   let recovered=await store.get(key,{type:"json"});
@@ -105,7 +115,9 @@ export default async(req,context)=>{
      const photoKey="barcode-photo/v1/"+model+"/"+photoIds[offset+index];
      const previous=await store.get(photoKey,{type:"json"});
      if(previous)return previous.code;
-     const code=decodePhotoEAN(Buffer.from(img.data,"base64"),img.mimeType)||await recoverBarcode([img],model,env);
+     let code=decodePhotoEAN(Buffer.from(img.data,"base64"),img.mimeType);
+     if(!code&&!aiQuotaReached){try{code=await recoverBarcode([img],model,env);}catch(e){if(!quotaError(e))throw e;await markQuota();}}
+     code=code||"";
      if(validEAN(code))await store.setJSON(photoKey,{code});return code;
     }));
     recovered.push(...codes.filter(Boolean));
@@ -116,7 +128,7 @@ export default async(req,context)=>{
   product=mergeReadings([...results,...recovered.map(barcode=>({barcode}))]);
  }
  const analysis_id=randomUUID();
- if(model.includes("flash-lite")){
+ if(!aiQuotaReached&&model.includes("flash-lite")){
   const normalize=s=>String(s||"").toLowerCase().trim();
   const brands=new Set(results.filter(x=>x.brand_complete!==false&&x.brand).map(x=>normalize(x.brand)));
   const names=new Set(results.filter(x=>x.name).map(x=>normalize(x.name)));
@@ -128,8 +140,8 @@ export default async(req,context)=>{
    let corrected=await store.get(key,{type:"json"});
    if(!corrected){
     const images=await Promise.all(photoIds.map(async id=>{const photo=await store.getWithMetadata("images/"+id,{type:"arrayBuffer"});if(!photo)throw Error("Foto não encontrada. Analise novamente.");return {mimeType:photo.metadata.contentType,data:Buffer.from(photo.data).toString("base64")};}));
-    corrected=await readLabelTogether(images,model,env);
-    await store.setJSON(key,corrected);
+    try{corrected=await readLabelTogether(images,model,env);await store.setJSON(key,corrected);}
+    catch(e){if(!quotaError(e))throw e;await markQuota();corrected={};}
    }
    const correctedProduct=mergeReadings([{...corrected,barcode:product.barcode,validity:product.validity,barcode_conflict:false}]);
    if(correctedProduct.name){
@@ -141,7 +153,7 @@ export default async(req,context)=>{
  }
  ids=[...new Set(ids)];
  await store.setJSON("analyses/"+analysis_id,{product,photos:ids,model,created_at:new Date().toISOString()});
- return json({analysis_id,model,product,warnings:[...(product.requires_manual_name?["Nome não identificado. Digite o nome do produto para liberar o salvamento."]:[]),...(product.validity?[]:["Validade não legível. Acrescente uma foto da validade se ela estiver na embalagem."])]});
+ return json({analysis_id,model,product,ai_unavailable:aiQuotaReached?"quota":null,warnings:[...(aiQuotaReached?[quotaMessage]:[]),...(product.requires_manual_name?["Nome não identificado. Digite o nome do produto para liberar o salvamento."]:[]),...(product.validity?[]:["Validade não legível. Acrescente uma foto da validade se ela estiver na embalagem."])]});
   }catch(e){
  console.error("analysis",e.message);
  let upstreamStatus=Number(e.status??e.statusCode??e.response?.status??e.code);
@@ -151,7 +163,7 @@ export default async(req,context)=>{
  if(upstreamStatus===401)return json({error:"A autorização temporária da IA falhou. A leitura será retomada automaticamente; suas fotos continuam aqui.",code:"ai_authorization",retryable:true},503);
  if(upstreamStatus===403)return json({error:"O serviço de IA recusou a autorização de acesso. É necessário verificar a configuração da IA no servidor. Suas fotos continuam na tela.",code:"ai_authorization",retryable:false},502);
  const temporary=[408,425,429,500,502,503,504].includes(upstreamStatus)||["TimeoutError","AbortError","TypeError"].includes(e.name);
- if(temporary)return json({error:"Falha de conexão ou serviço Gemini temporariamente indisponível. Suas fotos foram preservadas; tente novamente.",code:"connection",retryable:true},upstreamStatus===429?429:503);
+ if(temporary)return json({error:"Falha de conexão ou serviço de IA temporariamente indisponível. Suas fotos foram preservadas; tente novamente.",code:"connection",retryable:true},upstreamStatus===429?429:503);
  if(e instanceof SyntaxError)return json({error:"A IA respondeu, mas não foi possível interpretar a resposta. Suas fotos foram preservadas; tente novamente.",code:"recognition_response",retryable:true},502);
  return json({error:/foto|fotos|código|validades|nome/i.test(e.message)?e.message:"Não foi possível reconhecer as informações desta foto. As fotos continuam na tela; confira o foco e tente novamente.",code:"recognition"},422);}
 };
