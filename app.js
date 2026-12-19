@@ -41,8 +41,64 @@ async function analyze(){if(processing||!photos.length)return;processing=true;in
  reading=result;$("productName").value=result.product.name||"";$("productEAN").value=result.product.barcode||(result.verification?"":result.product.barcode_candidates?.[0]||"");$("internalCode").value=result.product.internal_code||"";$("productValidity").value=result.product.validity||"";$("readWarning").textContent=(result.product.barcode_status==="validated"?(result.verification?.barcode==="confirmed"?"Código confirmado em duas verificações. Confira os demais campos.":"Código de barras validado. Confira os demais campos."):result.product.barcode_status==="conflict"?"As fotos mostram códigos diferentes. Confira o EAN/UPC e corrija o campo ou use o código interno.":result.product.barcode_status==="pending"?"Os números foram identificados, mas o dígito verificador não foi confirmado. Corrija o EAN/UPC ou continue usando o código interno.":"Nenhum EAN/UPC foi confirmado. Informe o código interno para continuar o cadastro.")+(result.product.barcode_candidates?.length>1?" Códigos vistos: "+result.product.barcode_candidates.join(" · "):"")+(result.warnings?.length?" "+result.warnings.join(" "):"");$("resultCard").hidden=false;status("analysisStatus",result.ai_unavailable==="quota"?"A cota gratuita diária da IA foi esgotada. Preencha os dados manualmente para continuar. Suas fotos serão salvas com a contagem.":result.product.requires_manual_validity?"A validade precisa de conferência manual. Veja a foto que já está na tela e preencha o campo.":result.product.requires_manual_name?"Leitura parcial concluída. Confira os dados e digite o nome do produto para salvar.":result.product.barcode_status==="validated"?"Leitura concluída. Confira e edite os campos identificados.":"Produto identificado, mas o EAN/UPC ainda precisa de conferência. Confira os números na foto e preencha ou corrija o campo.",!result.product.requires_manual_name&&!result.product.requires_manual_validity&&result.product.barcode_status==="validated"?"success":"error");if(result.product.requires_manual_name)$("productName").focus();}catch(e){status("analysisStatus",e.name==="TimeoutError"?"A leitura demorou demais. As fotos continuam aqui; tente novamente.":e.message,"error");}finally{processing=false;renderPhotos();updateControls();}}
 async function saveCount(){if(!reading||saving)return;
  if(reading.product.requires_manual_validity&&!expiryParts($("productValidity").value)){status("saveStatus","Confira a validade na foto e preencha uma data válida para continuar.","error");$("productValidity").focus();return;}const raw=$("quantity").value,quantity=Number(raw),location=$("location").value.trim();if(!raw.trim()||!Number.isInteger(quantity)||quantity<0){status("saveStatus","Informe uma quantidade inteira, igual ou maior que zero.","error");$("quantity").focus();return;}if(!location){status("saveStatus","Informe onde o produto está, por exemplo: Estoque 1 - C2.","error");$("location").focus();return;}const identifier=identifierForSave({barcode:$("productEAN").value,internal_code:$("internalCode").value});if(!identifier.identifier){status("saveStatus",identifier.barcode_status==="invalid"?"O código EAN/UPC não passou na validação. Corrija os números ou informe o código interno.":"Informe um EAN/UPC válido ou o código interno do produto.","error");$("productEAN").focus();return;}const product={...reading.product,...identifier,identifier:identifier.identifier,name:$("productName").value.trim().slice(0,300),validity:$("productValidity").value.trim()};if(!product.name){status("saveStatus","Informe o nome do produto.","error");$("productName").focus();return;}reading={...reading,product};saving=true;updateControls();try{const entry={request_id:crypto.randomUUID(),analysis_id:reading.analysis_id,quantity,location,product:reading.product,created_at:new Date().toISOString(),status:"pending"};entries.push(entry);try{persist();}catch(e){entries.pop();throw Error("Não foi possível guardar o envio neste aparelho. Libere espaço antes de salvar.");}try{localStorage.setItem("mellu_photo_location",location);}catch{}photos=[];batchCache.clear();barcodeCache.clear();reading=null;$("quantity").value="";$("resultCard").hidden=true;renderPhotos();status("analysisStatus","Contagem guardada. Adicione fotos do próximo produto.");status("saveStatus","Envio pendente. Aguarde a confirmação nas duas abas.","busy");renderEvents();sync();}catch(e){status("saveStatus",e.message,"error");}finally{saving=false;updateControls();}}
-function renderEvents(){const pending=entries.filter(e=>e.status!=="confirmed");$("queueStatus").textContent=storageBroken?"Não foi possível ler os dados locais. Preserve os dados deste navegador.":pending.length?pending.length+" contagem(ns) aguardando confirmação.":"Nenhuma contagem pendente.";$("retry").disabled=!!syncPromise||!pending.length;$("events").replaceChildren();entries.slice(-20).reverse().forEach(e=>{const row=document.createElement("div");row.className="event";const title=document.createElement("strong");title.textContent=e.product.name;const text=document.createElement("small");text.textContent=e.quantity+" un. · "+e.location+" · "+productIdentifier(e.product);const state=document.createElement("small");state.className=e.status==="confirmed"?"":"pending";state.textContent=e.status==="confirmed"?"Confirmado na Página1 e no histórico":e.error||"Pendente de envio";row.append(title,text,state);$("events").append(row);});}
-function sync(){if(syncPromise)return syncPromise;if(navigator.onLine===false)return Promise.resolve();clearTimeout(retryTimer);syncPromise=(async()=>{for(const entry of entries.filter(e=>e.status!=="confirmed")){try{entry.error="Enviando e verificando as duas abas…";renderEvents();const response=await fetch("/.netlify/functions/save-count",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({request_id:entry.request_id,analysis_id:entry.analysis_id,quantity:entry.quantity,location:entry.location,barcode:entry.product.barcode,internal_code:entry.product.internal_code,product_name:entry.product.name,...(typeof entry.product.validity==="string"?{validity:entry.product.validity}:{})}),signal:AbortSignal.timeout(56000)});const result=await response.json().catch(()=>({}));if(!response.ok||result.request_id!==entry.request_id||!result.pagina1||!result.historico)throw Error(result.error||([502,503,504].includes(response.status)?"O servidor demorou para confirmar. A contagem está guardada e será reenviada automaticamente.":"A planilha ainda não confirmou este envio."));entry.status="confirmed";entry.rows=result;entry.error="";persist();status("saveStatus","Confirmado nas duas abas: "+entry.product.name+" · "+entry.quantity+" un. · "+entry.location,"success");}catch(e){entry.error=e.name==="TimeoutError"?"O Google demorou para confirmar. O envio será repetido sem duplicar esta contagem.":e instanceof TypeError?"A conexão foi interrompida. A contagem está guardada e será reenviada automaticamente.":e.message;try{persist();}catch{}status("saveStatus",entry.error,"error");retryTimer=setTimeout(sync,20000);break;}finally{renderEvents();}}})().finally(()=>{syncPromise=null;renderEvents();});renderEvents();return syncPromise;}
+function renderEvents(){
+ const pending=entries.filter(e=>e.status!=="confirmed");
+ $("queueStatus").textContent=storageBroken?"Não foi possível ler os dados locais. Preserve os dados deste navegador.":pending.length?pending.length+" contagem(ns) aguardando confirmação.":"Nenhuma contagem pendente.";
+ $("retry").disabled=!!syncPromise||!pending.length;$("events").replaceChildren();
+ // Include every pending count, even if it predates the last 20 confirmed entries.
+ const visible=entries.filter(e=>e.status!=="confirmed"||entries.indexOf(e)>=entries.length-20);
+ visible.slice().reverse().forEach(e=>{
+  const row=document.createElement("div");row.className="event";
+  const title=document.createElement("strong");title.textContent=e.product.name;
+  const text=document.createElement("small");text.textContent=e.quantity+" un. · "+e.location+" · "+productIdentifier(e.product);
+  const state=document.createElement("small");state.className=e.status==="confirmed"?"":"pending";state.textContent=e.status==="confirmed"?"Confirmado na Página1 e no histórico":e.error||"Pendente de envio";
+  row.append(title,text,state);
+  if(e.status!=="confirmed"){
+   const label=document.createElement("label");label.textContent="Conferir ou corrigir validade deste envio";
+   const input=document.createElement("input");input.type="text";input.value=e.product.validity||"";input.placeholder="MM/AAAA ou DD/MM/AAAA";input.maxLength=120;
+   input.setAttribute("aria-label","Validade do envio "+e.product.name);
+   // Persist on input so a network refresh or retry never discards an in-progress correction.
+   input.oninput=()=>{e.validity_draft=input.value;try{persist();}catch{}};
+   if(typeof e.validity_draft==="string")input.value=e.validity_draft;
+   const correct=document.createElement("button");correct.type="button";correct.className="textButton";correct.textContent="Atualizar validade e reenviar";correct.disabled=!!syncPromise;
+   correct.onclick=()=>{
+    if(!expiryParts(input.value)){state.textContent="Digite uma data válida, como 12/2028 ou 31/12/2028.";input.focus();return;}
+    e.product.validity=input.value.trim();delete e.validity_draft;delete e.blocked;e.error="";
+    try{persist();}catch{state.textContent="Não foi possível guardar a correção neste aparelho.";return;}
+    sync();
+   };
+   label.append(input);row.append(label,correct);
+  }
+  $("events").append(row);
+ });
+}
+function sync(){
+ if(syncPromise)return syncPromise;if(navigator.onLine===false)return Promise.resolve();clearTimeout(retryTimer);
+ syncPromise=(async()=>{
+  let retryNeeded=false;
+  for(const entry of entries.filter(e=>e.status!=="confirmed"&&!e.blocked)){
+   try{
+    entry.error="Enviando e verificando as duas abas…";renderEvents();
+    const response=await fetch("/.netlify/functions/save-count",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({request_id:entry.request_id,analysis_id:entry.analysis_id,quantity:entry.quantity,location:entry.location,barcode:entry.product.barcode,internal_code:entry.product.internal_code,product_name:entry.product.name,...(typeof entry.product.validity==="string"?{validity:entry.product.validity}:{})}),signal:AbortSignal.timeout(56000)});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||result.request_id!==entry.request_id||!result.pagina1||!result.historico){
+     const error=Error(result.error||([502,503,504].includes(response.status)?"O servidor demorou para confirmar. A contagem está guardada e será reenviada automaticamente.":"A planilha ainda não confirmou este envio."));
+     error.blocked=result.code==="VALIDITY_REQUIRED"||/confira e preencha uma validade válida|validade inválida/i.test(result.error||"");
+     throw error;
+    }
+    entry.status="confirmed";entry.rows=result;entry.error="";delete entry.blocked;persist();
+    status("saveStatus","Confirmado nas duas abas: "+entry.product.name+" · "+entry.quantity+" un. · "+entry.location,"success");
+   }catch(e){
+    entry.error=e.name==="TimeoutError"?"O Google demorou para confirmar. O envio será repetido sem duplicar esta contagem.":e instanceof TypeError?"A conexão foi interrompida. A contagem está guardada e será reenviada automaticamente.":e.message;
+    if(e.blocked){entry.blocked="validity";entry.error="Validade precisa de correção. Preencha a data abaixo e toque em Atualizar validade e reenviar. Os demais envios continuam.";}
+    else retryNeeded=true;
+    try{persist();}catch{}status("saveStatus",entry.error,"error");
+    // A bad date or one slow request must not strand all subsequent products.
+   }finally{renderEvents();}
+  }
+  if(retryNeeded)retryTimer=setTimeout(sync,20000);
+ })().finally(()=>{syncPromise=null;renderEvents();});renderEvents();return syncPromise;
+}
 function showView(gallery){$("countView").hidden=gallery;$("galleryView").hidden=!gallery;$("tabCount").classList.toggle("active",!gallery);$("tabGallery").classList.toggle("active",gallery);if(gallery)loadGallery(true);window.scrollTo({top:0,behavior:"smooth"});}
 function viewPhoto(id,product){$("largePhoto").src="/.netlify/functions/photo?id="+encodeURIComponent(id);$("photoCaption").textContent=product.name+" · "+productIdentifier(product);$("photoDialog").showModal();}
 async function loadGallery(reset){if(reset){galleryRows=[];galleryOffset=0;$("gallery").replaceChildren();}status("galleryStatus","Carregando fotos salvas…","busy");$("moreGallery").hidden=true;try{const query=new URLSearchParams({offset:String(galleryOffset)});if(galleryEAN)query.set("ean",galleryEAN);const response=await fetch("/.netlify/functions/catalog?"+query);const result=await response.json();if(!response.ok)throw Error(result.error||"Não foi possível carregar a galeria.");galleryRows.push(...result.records);galleryOffset=result.next_offset;renderGallery();$("moreGallery").hidden=result.next_offset===null;status("galleryStatus",galleryRows.length?"Fotos e contagens encontradas.":"Nenhum produto salvo para esta busca.");}catch(e){status("galleryStatus",e.message,"error");}}

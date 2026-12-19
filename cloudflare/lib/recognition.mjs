@@ -1,5 +1,6 @@
 export function expiryParts(value){
- const s=String(value).trim().replace(/^(?:validade|val|v)\s*[:.]?\s*/i,"").replace(/[.\s-]+/g,"/");
+ const months={jan:1,janeiro:1,january:1,fev:2,fevereiro:2,feb:2,february:2,mar:3,março:3,marco:3,march:3,abr:4,abril:4,apr:4,april:4,mai:5,maio:5,may:5,jun:6,junho:6,june:6,jul:7,julho:7,july:7,ago:8,agosto:8,aug:8,august:8,set:9,setembro:9,sep:9,september:9,out:10,outubro:10,oct:10,october:10,nov:11,novembro:11,november:11,dez:12,dezembro:12,dec:12,december:12};
+ const s=String(value).trim().replace(/^(?:validade|val|vencimento|venc|exp|v)\s*[:.]?\s*/i,"").replace(/[a-zç]+/gi,word=>months[word.toLowerCase()]||word).replace(/[.\s-]+/g,"/");
  let m=s.match(/^(\d{4})\/(\d{1,2})(?:\/(\d{1,2}))?$/),year,month,day;
  if(m){year=Number(m[1]);month=Number(m[2]);day=m[3]?Number(m[3]):null;}
  else if((m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/))){day=Number(m[1]);month=Number(m[2]);year=Number(m[3]);}

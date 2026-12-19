@@ -38,6 +38,13 @@ test("blocks an invalid check digit unless an internal code is supplied",async()
 test('an unresolved expiry cannot silently be saved, and manual correction preserves quantity',async()=>{
  const s=await setup();s.records.get('analyses/'+analysisId).product.requires_manual_validity=true;
  const payload={request_id:requestId,analysis_id:analysisId,quantity:9,location:'TESTE',barcode:'7891234567895',validity:''};
- const blocked=await s.run(payload);assert.equal(blocked.status,503);assert.equal(s.posts.length,0);
+ const blocked=await s.run(payload);assert.equal(blocked.status,422);assert.equal(s.posts.length,0);
  const corrected=await s.run({...payload,validity:'12/2027'});assert.equal(corrected.status,200);assert.equal(s.posts[0].validade,'12/2027');assert.equal(s.posts[0].estoque_real,9);
+});
+
+test('confirmed retry is acknowledged before obsolete expiry validation and never writes again',async()=>{
+ const s=await setup();s.records.get('analyses/'+analysisId).product.requires_manual_validity=true;
+ const payload={request_id:requestId,analysis_id:analysisId,quantity:9,location:'TESTE',barcode:'7891234567895',validity:'12/2028'};
+ assert.equal((await s.run(payload)).status,200);
+ assert.equal((await s.run({...payload,validity:''})).status,200);assert.equal(s.posts.length,1);
 });
