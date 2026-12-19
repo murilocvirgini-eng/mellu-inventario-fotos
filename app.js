@@ -53,7 +53,20 @@ $("productEAN").addEventListener("input",updateControls);
 $("internalCode").addEventListener("input",updateControls);
 $("camera").addEventListener("change",addPhotos);$("photos").addEventListener("change",addPhotos);$("analyze").onclick=analyze;$("save").onclick=saveCount;$("retry").onclick=sync;$("tabCount").onclick=()=>showView(false);$("tabGallery").onclick=()=>showView(true);$("gallerySearch").onsubmit=e=>{e.preventDefault();galleryEAN=$("searchEAN").value.trim();loadGallery(true);};$("allPhotos").onclick=()=>{galleryEAN="";$("searchEAN").value="";loadGallery(true);};$("moreGallery").onclick=()=>loadGallery(false);$("closePhoto").onclick=()=>$("photoDialog").close();window.addEventListener("online",sync);renderEvents();updateControls();sync();
 
-const cameraSession=createCameraSession({video:$("captureVideo")});
+const cameraSession=createCameraSession({video:$("captureVideo"),onState:updateCameraOptions});
+function updateCameraOptions(state){
+ $("androidCameraControls").hidden=!state.android||!state.active;
+ if(!state.android||!state.active)return;
+ $("captureLens").replaceChildren();
+ state.devices.forEach((device,index)=>{
+  const option=document.createElement("option");option.value=device.deviceId;
+  option.textContent=device.label||"Câmera traseira "+(index+1);
+  option.selected=device.deviceId===state.deviceId;$("captureLens").append(option);
+ });
+ $("captureLens").disabled=state.devices.length<2;
+ $("captureZoomLabel").hidden=!state.zoom;
+ if(state.zoom){const control=$("captureZoom");control.min=state.zoom.min;control.max=state.zoom.max;control.step=state.zoom.step;control.value=state.zoom.value;$("captureZoomValue").textContent=Number(state.zoom.value).toFixed(1)+"×";}
+}
 let cameraDraft=[],takingPhoto=false;
 function cameraMessage(text){$("captureStatus").textContent=text;}
 function renderCameraDraft(){
@@ -105,3 +118,14 @@ document.addEventListener("visibilitychange",()=>{
 window.addEventListener("pagehide",()=>cameraSession.stop());
 
 
+
+$("captureLens").onchange=async()=>{
+ if(takingPhoto)return;
+ const deviceId=$("captureLens").value;$("captureShot").disabled=true;$("captureLens").disabled=true;
+ cameraMessage("Abrindo a câmera selecionada…");
+ try{if(await cameraSession.start({deviceId}))cameraMessage("Câmera pronta. Ajuste a distância até os números ficarem nítidos.");}
+ catch{cameraMessage("Não foi possível abrir essa lente. Tente outra câmera ou use a câmera do aparelho.");}
+ finally{renderCameraDraft();}
+};
+$("captureZoom").onchange=()=>cameraSession.setZoom($("captureZoom").value);
+$("captureVideo").onclick=()=>cameraSession.refocus();
