@@ -44,9 +44,9 @@ test('quota marker from a previous UTC day does not disable new AI readings',asy
 
 test('an OpenAI connection bypasses exhausted Cloudflare quota and keeps its own model identifier',async t=>{
  let calls=0;
- t.mock.method(globalThis,'fetch',async(_url,options)=>{calls++;assert.equal(JSON.parse(options.body).model,'gpt-6-luna');return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({name:'Creme',brand:'Marca',brand_complete:true,barcode:'7891234567895',validity:'12/2027'})}]}]});});
+ t.mock.method(globalThis,'fetch',async(_url,options)=>{calls++;const requested=JSON.parse(options.body).model;if(requested==='gpt-6.1-terra')return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({observations:[{barcode:'7891234567895',barcode_text:'7891234567895',barcode_clear:true,validity:'12/2027',expiry_text:'VAL 12/2027',expiry_kind:'expiry',expiry_clear:true}]})}]}]});assert.equal(requested,'gpt-6-luna');return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({name:'Creme',brand:'Marca',brand_complete:true,barcode:'7891234567895',validity:'12/2027'})}]}]});});
  const s=setup(()=>{throw Error('Old provider must not run');},{OPENAI_API_KEY:'unit-test-key'});try{
  await s.store.setJSON('ai/quota/'+new Date().toISOString().slice(0,10),{exhausted:true});
- const r=await s.run({images:[image(1)],quality:'standard'});assert.equal(r.status,200);assert.equal(r.model,'gpt-6-luna');assert.equal(r.ai_unavailable,null);assert.equal(r.product.name,'Marca · Creme');assert.equal(r.product.barcode,'7891234567895');assert.equal(calls,1);assert.equal(s.calls,0);
+ const r=await s.run({images:[image(1)],quality:'standard'});assert.equal(r.status,200);assert.equal(r.model,'gpt-6-luna');assert.equal(r.ai_unavailable,null);assert.equal(r.product.name,'Marca · Creme');assert.equal(r.product.barcode,'7891234567895');assert.equal(calls,2);assert.equal(s.calls,0);
  }finally{s.sql.close();}
 });

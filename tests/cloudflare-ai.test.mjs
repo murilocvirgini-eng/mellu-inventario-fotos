@@ -28,3 +28,9 @@ test('incomplete OpenAI output is not accepted as a successful product reading',
  const client=aiClient({OPENAI_API_KEY:'unit-test-key'},{fetchImpl:async()=>Response.json({status:'incomplete',output:[{content:[{type:'output_text',text:'{"name":'}]}]})});
  await assert.rejects(()=>client.models.generateContent({contents:[]}),SyntaxError);
 });
+
+test('independent verification uses Terra and original detail without copying a first reading',async()=>{
+ let body;const client=aiClient({OPENAI_API_KEY:'test-only-key'},{fetchImpl:async(_url,init)=>{body=JSON.parse(init.body);return Response.json({status:'completed',output:[{content:[{type:'output_text',text:'{"observations":[]}'}]}]});}});
+ await client.models.generateContent({purpose:'verify',contents:[{role:'user',parts:[{text:'Transcreva os números das imagens de forma independente.'},{inlineData:{mimeType:'image/jpeg',data:'abcd'}}]}]});
+ assert.equal(body.model,'gpt-6.1-terra');assert.equal(body.input[0].content[1].detail,'original');assert.equal(body.max_output_tokens,1500);assert.equal(body.store,false);
+});

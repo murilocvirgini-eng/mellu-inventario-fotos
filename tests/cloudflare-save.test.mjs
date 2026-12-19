@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import vm from "node:vm";
 import {gzipSync,gunzipSync} from "node:zlib";
-import {identifierForSave} from "../lib/recognition.mjs";
+import {identifierForSave,expiryParts} from "../lib/recognition.mjs";
 const analysisId="11111111-1111-4111-8111-111111111111";
 const requestId="22222222-2222-4222-8222-222222222222";
 async function setup(){
@@ -14,7 +14,7 @@ async function setup(){
   .replace("const stock=JSON.parse(gunzipSync(Buffer.from(catalog,\"base64\")).toString());",`const catalog=${JSON.stringify(gzipSync(Buffer.from("{}")).toString("base64"))};const stock=JSON.parse(gunzipSync(Buffer.from(catalog,"base64")).toString());`);
  const records=new Map([["analyses/"+analysisId,{product:{name:"Creme Esfoliante",barcode:"",validity:"05/2027"},photos:[],model:"gemini-3.5-flash-lite"}]]),posts=[];
  const context=vm.createContext({Response,Date,JSON,Number,String,Buffer,AbortSignal,process:{env:{}},console,
-  gunzipSync,identifierForSave,json:(v,s=200)=>Response.json(v,{status:s}),originOK:()=>true,
+  gunzipSync,identifierForSave,expiryParts,json:(v,s=200)=>Response.json(v,{status:s}),originOK:()=>true,
   storeFor:()=>({get:async k=>records.get(k)||null,setJSON:async(k,v)=>records.set(k,v)}),
   fetch:async(url,options)=>{const d=JSON.parse(options.body);posts.push(d);return Response.json({ok:true,request_id:d.request_id,pagina1:true,historico:true});}});
  vm.runInContext(source+"\nthis.handler=handler;",context);
@@ -33,4 +33,11 @@ test("saves valid UPC-A as a validated GTIN",async()=>{
 test("blocks an invalid check digit unless an internal code is supplied",async()=>{
  const s=await setup(),response=await s.run({request_id:requestId,analysis_id:analysisId,quantity:1,location:"Estoque",barcode:"4006381333932"});
  assert.equal(response.status,503);assert.match((await response.json()).error,/inválido/);assert.equal(s.posts.length,0);
+});
+
+test('an unresolved expiry cannot silently be saved, and manual correction preserves quantity',async()=>{
+ const s=await setup();s.records.get('analyses/'+analysisId).product.requires_manual_validity=true;
+ const payload={request_id:requestId,analysis_id:analysisId,quantity:9,location:'TESTE',barcode:'7891234567895',validity:''};
+ const blocked=await s.run(payload);assert.equal(blocked.status,503);assert.equal(s.posts.length,0);
+ const corrected=await s.run({...payload,validity:'12/2027'});assert.equal(corrected.status,200);assert.equal(s.posts[0].validade,'12/2027');assert.equal(s.posts[0].estoque_real,9);
 });

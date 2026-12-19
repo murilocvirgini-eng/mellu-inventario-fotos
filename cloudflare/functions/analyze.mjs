@@ -1,3 +1,4 @@
+import {reconcileCritical,verificationPrompt} from "../lib/verification.mjs";
 import {aiClient,aiModel} from "../lib/ai.mjs";
 import {randomUUID,createHash} from "node:crypto";
 import {json,storeFor,originOK,imageData} from "../lib/common.mjs";
@@ -57,7 +58,7 @@ export default async(req,context)=>{
   // Transport batches keep each request below platform payload and time limits.
   if(["extract","compare"].includes(body.stage)&&body.images.length>3)throw Error("Envio de fotos inválido. Atualize a página.");
   const images=body.images.map(imageData);
-  if(images.some(x=>!x||x.data.length>200000))throw Error("Foto inválida ou muito grande.");
+  if(images.some(x=>!x||x.data.length>400000))throw Error("Foto inválida ou muito grande.");
   const direct=env.MELLU_GEMINI_API_KEY;
   const ai=aiClient(env);
   if(probe&&body.joint===true){
@@ -66,9 +67,9 @@ export default async(req,context)=>{
    if(decoded.length===1){const printed=String(result.barcode||"").replace(/\D/g,"");result.barcode=printed||decoded[0];result.barcode_candidates=[...new Set([printed,decoded[0]].filter(Boolean))];result.barcode_conflict=!!printed&&printed!==decoded[0];}
    return json({model,elapsed_ms:Date.now()-started,readings:[result]});
   }
-  const extracted=await Promise.all(images.map(async img=>{
+  const extracted=await Promise.all(images.map(async (img,imageIndex)=>{
    const bytes=Buffer.from(img.data,"base64"),id=createHash("sha256").update(bytes).digest("hex");
-   const cacheKey=((model.includes("flash-lite")||model.startsWith("gpt-"))?"ocr/v6-store-label/":"ocr/v4-store-label/")+model+"/"+id;
+   const cacheKey=((model.includes("flash-lite")||model.startsWith("gpt-"))?"ocr/v8-double-check/":"ocr/v4-store-label/")+model+"/"+id;
    let result=probe?null:await store.get(cacheKey,{type:"json"});
    const cached=!!result,ocrStart=Date.now();
    if(!probe)await store.set("images/"+id,bytes,{metadata:{contentType:img.mimeType},onlyIfNew:true});
@@ -81,6 +82,8 @@ export default async(req,context)=>{
     if(!probe)await store.setJSON(cacheKey,result);
     }catch(e){if(!quotaError(e))throw e;await markQuota();result={_ai_quota:true};}
    }
+   const localCode=Array.isArray(body.barcode_evidence)?body.barcode_evidence[imageIndex]:null;
+   if(typeof localCode==="string"&&validEAN(localCode))result={...result,local_barcode:localCode};
    const decoded=decodePhotoEAN(bytes,img.mimeType);
    if(decoded){
     const printed=barcodeDigits(result.barcode);
@@ -98,8 +101,37 @@ export default async(req,context)=>{
    return json({batch_id,photo_count:images.length,model});
   }
  }
- let product=mergeReadings(results);
- if(!aiQuotaReached&&product.barcode_status!=="validated"){
+ let product=env.OPENAI_API_KEY?mergeReadings(results.map(r=>({...r,barcode:"",barcode_candidates:[],barcode_conflict:false,validity:""}))):mergeReadings(results);
+ let critical=null,verificationWarnings=[];
+ if(env.OPENAI_API_KEY&&!aiQuotaReached){
+  const photoIds=[...new Set(ids)],verifyModel=env.MELLU_OPENAI_VERIFY_MODEL||"gpt-6.1-terra";
+  async function independentCheck(pass){
+   const groups=[];for(let i=0;i<photoIds.length;i+=3)groups.push(photoIds.slice(i,i+3));
+   const reports=await Promise.all(groups.map(async group=>{
+    const key="verification/v1/"+verifyModel+"/"+pass+"/"+createHash("sha256").update(group.join("|")).digest("hex");
+    const previous=await store.get(key,{type:"json"});if(previous)return previous;
+    const images=await Promise.all(group.map(async id=>{const p=await store.getWithMetadata("images/"+id,{type:"arrayBuffer"});if(!p)throw Error("Foto não encontrada.");return {mimeType:p.metadata.contentType,data:Buffer.from(p.data).toString("base64")};}));
+    const r=await aiClient(env).models.generateContent({purpose:"verify",contents:[{role:"user",parts:[{text:verificationPrompt+(pass===3?" Faça uma NOVA transcrição independente: confira cada dígito e o contexto da validade, sem usar valores de leituras anteriores.":"")},...images.map(inlineData=>({inlineData}))]}]});
+    const report=parseGeminiJSON(r.text);if(!Array.isArray(report?.observations)||report.observations.length!==group.length)throw new SyntaxError("Conferência incompleta");
+    await store.setJSON(key,report);return report;
+   }));
+   return {observations:reports.flatMap(r=>r.observations)};
+  }
+  const decoded=results.map(r=>r.local_barcode).filter(validEAN);
+  try{
+   const second=await independentCheck(2);critical=reconcileCritical(results,second,{decoded});
+   if(critical.needsThird){const third=await independentCheck(3);critical=reconcileCritical(results,second,{third,decoded});}
+  }catch(e){
+   console.error("verification",e.message);
+   // A failed verifier must never turn a tentative OCR value into a confirmed field.
+   critical=critical||reconcileCritical(results,{observations:[]},{decoded});
+   verificationWarnings.push("A conferência adicional não pôde concluir todos os campos. Os dados não confirmados ficaram para edição manual; suas fotos foram preservadas.");
+  }
+  const {verification,warnings,needsThird,...fields}=critical;Object.assign(product,fields);verificationWarnings.push(...warnings);
+  product.verification=verification;
+ }
+
+ if(!env.OPENAI_API_KEY&&!aiQuotaReached&&product.barcode_status!=="validated"){
   const photoIds=[...new Set(ids)];
   const key="barcode-recovery/v1/"+model+"/"+createHash("sha256").update(photoIds.join("|")).digest("hex");
   let recovered=await store.get(key,{type:"json"});
@@ -153,7 +185,7 @@ export default async(req,context)=>{
  }
  ids=[...new Set(ids)];
  await store.setJSON("analyses/"+analysis_id,{product,photos:ids,model,created_at:new Date().toISOString()});
- return json({analysis_id,model,product,ai_unavailable:aiQuotaReached?"quota":null,warnings:[...(aiQuotaReached?[quotaMessage]:[]),...(product.requires_manual_name?["Nome não identificado. Digite o nome do produto para liberar o salvamento."]:[]),...(product.validity?[]:["Validade não legível. Acrescente uma foto da validade se ela estiver na embalagem."])]});
+ return json({analysis_id,model,product,verification:product.verification,ai_unavailable:aiQuotaReached?"quota":null,warnings:[...verificationWarnings,...(aiQuotaReached?[quotaMessage]:[]),...(product.requires_manual_name?["Nome não identificado. Digite o nome do produto para liberar o salvamento."]:[]),...(product.validity?[]:["Validade não confirmada. Você pode preencher o campo manualmente usando a foto já enviada."])]});
   }catch(e){
  console.error("analysis",e.message);
  let upstreamStatus=Number(e.status??e.statusCode??e.response?.status??e.code);

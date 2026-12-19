@@ -4,12 +4,13 @@ export function aiModel(env){
  return env.MELLU_AI_MODEL||(env.MELLU_GEMINI_API_KEY?'gemini-3.5-flash-lite':'cloudflare-vision-flash-lite');
 }
 export function aiClient(env,{fetchImpl=fetch}={}){
- if(env.OPENAI_API_KEY)return {models:{async generateContent({contents}){
-  const model=aiModel(env),started=Date.now();
-  const input=contents.map(item=>({role:item.role==='model'?'assistant':item.role,content:item.parts.map(part=>part.text?{type:'input_text',text:part.text+' Responda somente um objeto JSON válido, sem comentários.'}:{type:'input_image',image_url:'data:'+part.inlineData.mimeType+';base64,'+part.inlineData.data,detail:'high'})}));
+ if(env.OPENAI_API_KEY)return {models:{async generateContent({contents,purpose}){
+  const verifying=purpose==='verify';
+  const model=verifying?(env.MELLU_OPENAI_VERIFY_MODEL||'gpt-6.1-terra'):aiModel(env),started=Date.now();
+  const input=contents.map(item=>({role:item.role==='model'?'assistant':item.role,content:item.parts.map(part=>part.text?{type:'input_text',text:part.text+' Responda somente um objeto JSON válido, sem comentários.'}:{type:'input_image',image_url:'data:'+part.inlineData.mimeType+';base64,'+part.inlineData.data,detail:verifying?'original':'high'})}));
   const response=await fetchImpl('https://api.openai.com/v1/responses',{
    method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+env.OPENAI_API_KEY},
-   body:JSON.stringify({model,input,reasoning:{effort:'none'},text:{format:{type:'json_object'}},max_output_tokens:700,store:false}),signal:AbortSignal.timeout(20000)
+   body:JSON.stringify({model,input,reasoning:{effort:'none'},text:{format:{type:'json_object'}},max_output_tokens:verifying?1500:700,store:false}),signal:AbortSignal.timeout(20000)
   });
   const result=await response.json();
   if(!response.ok){

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import jpeg from 'jpeg-js';
+import {decodeGray} from '../lib/client-barcode.mjs';
 import {decodePhotoEAN} from '../lib/barcode.mjs';
 const code='7897169261549';
 // Independent EAN-13 symbol fixture, including quiet zones.
@@ -17,3 +18,5 @@ function fixture(){
 }
 function rotate({width,height,data}){const out=Buffer.alloc(data.length);for(let y=0;y<height;y++)for(let x=0;x<width;x++)data.copy(out,(x*height+height-y-1)*4,(y*width+x)*4,(y*width+x+1)*4);return {width:height,height:width,data:out};}
 test('reads the same EAN at all four phone-photo orientations',()=>{let image=fixture();for(let i=0;i<4;i++){assert.equal(decodePhotoEAN(jpeg.encode(image,95).data),code,'rotation '+i*90);image=rotate(image);}});
+
+test('browser barcode decoder reads actual bars at all four orientations without OCR',()=>{let image=fixture();for(let i=0;i<4;i++){const gray=new Uint8ClampedArray(image.width*image.height);for(let p=0;p<gray.length;p++)gray[p]=image.data[p*4];assert.equal(decodeGray(gray,image.width,image.height),code);image=rotate(image);}});
