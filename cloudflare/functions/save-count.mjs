@@ -34,6 +34,7 @@ export default async(req,context)=>{
  return json({request_id:d.request_id,pagina1:true,historico:true,quantidade:d.quantity,linha:r.linha,historico_linha:r.historico_linha});
  }catch(e){
  console.error("save_count_error",e.name,e.message);
+ if(e.code==="STORAGE_CAPACITY"||/exceeded maximum db size|SQLITE_FULL|database or disk is full/i.test(String(e.message)))return json({error:"O armazenamento do sistema atingiu o limite. Suas fotos e contagens neste aparelho foram preservadas. É necessário ampliar o armazenamento; tirar novas fotos não resolve esse erro.",code:"storage_capacity",retryable:false},507);
  const message=["TimeoutError","AbortError"].includes(e.name)?"O Google demorou para confirmar. A contagem está guardada e será reenviada automaticamente.":e instanceof TypeError?"A conexão com a planilha foi interrompida. A contagem está guardada e será reenviada automaticamente.":e instanceof SyntaxError?"O Google retornou uma resposta incompleta. A contagem está guardada e será reenviada automaticamente.":e.message||"Não foi possível confirmar. Tente reenviar.";
  return json({error:message},503);
  }

@@ -189,6 +189,7 @@ export default async(req,context)=>{
  return json({analysis_id,model,product,verification:product.verification,ai_unavailable:aiQuotaReached?"quota":null,warnings:[...verificationWarnings,...(aiQuotaReached?[quotaMessage]:[]),...(product.requires_manual_name?["Nome não identificado. Digite o nome do produto para liberar o salvamento."]:[]),...(product.validity?[]:["Validade não confirmada. Você pode preencher o campo manualmente usando a foto já enviada."])]});
   }catch(e){
  console.error("analysis",e.message);
+ if(e.code==="STORAGE_CAPACITY"||/exceeded maximum db size|SQLITE_FULL|database or disk is full/i.test(String(e.message)))return json({error:"O armazenamento do sistema atingiu o limite. Suas fotos e contagens neste aparelho foram preservadas. É necessário ampliar o armazenamento; tirar novas fotos não resolve esse erro.",code:"storage_capacity",retryable:false},507);
  let upstreamStatus=Number(e.status??e.statusCode??e.response?.status??e.code);
  if(!Number.isFinite(upstreamStatus)){
   try{const detail=JSON.parse(e.message);upstreamStatus=Number(detail.error?.code);}catch{}
