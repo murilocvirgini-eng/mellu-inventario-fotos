@@ -57,3 +57,6 @@ test('a sticker alone requires a manual product name',()=>{
  assert.equal(p.name,'');
  assert.equal(p.requires_manual_name,true);
 });
+
+test('EAN identification retains a separately printed internal code',()=>{const r=identifierForSave({barcode:'036000291452',internal_code:' REF-47 '});assert.equal(r.identifier,'036000291452');assert.equal(r.internal_code,'REF-47');});
+test('product details remain structured as well as in the full description',()=>{const p=mergeReadings([{brand:'Marca',name:'Máscara Blend',specifications:'Nutrição',content:'300 g'}]);assert.equal(p.brand,'Marca');assert.equal(p.product_name,'Máscara Blend');assert.equal(p.variation,'Nutrição');assert.equal(p.content,'300 g');});

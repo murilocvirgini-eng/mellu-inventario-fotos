@@ -18,3 +18,15 @@ test('a missing expiry remains blank when no expiry is shown',()=>{const r=recon
 
 test('literal manufacture label overrides an incorrect expiry classification',()=>{assert.deepEqual(evidenceFrom(report(a,'01/2023',{expiry_text:'FAB.01/2023'})).validities,[]);});
 test('a line containing manufacture and expiry must use the date following VAL',()=>{const raw='FAB.01/2023 VAL 01/2028';assert.deepEqual(evidenceFrom(report(a,'01/2023',{expiry_text:raw})).validities,[]);assert.deepEqual(evidenceFrom(report(a,'01/2028',{expiry_text:raw})).validities,['01/2028']);});
+
+for(const [raw,normalized] of [['V: JAN/2028','01/2028'],['V: OUT/2027','10/2027'],['VAL AGO/28','08/2028'],['V: 01 / 2028','01/2028'],['VAL: 30 JAN 2028','30/01/2028'],['VAL 2028 - 01','01/2028']])test('literal label date remains verifiable: '+raw,()=>{
+ const second=report(a,normalized,{expiry_text:raw});const r=reconcileCritical([{barcode:a,validity:normalized}],second);
+ assert.equal(r.validity,normalized);assert.equal(r.requires_manual_validity,false);
+});
+test('two blind readers that agree on JAN/2028 recover a missing first OCR date',()=>{
+ const x=report(a,'01/2028',{expiry_text:'L: 2501.4729 V: JAN/2028'});const r=reconcileCritical([{barcode:a}],x,{third:x});assert.equal(r.validity,'01/2028');
+});
+test('printed month names never turn manufacture into expiry',()=>{
+ const raw='FAB JAN/2023 VAL OUT/2027';assert.deepEqual(evidenceFrom(report(a,'01/2023',{expiry_text:raw})).validities,[]);assert.deepEqual(evidenceFrom(report(a,'10/2027',{expiry_text:raw})).validities,['10/2027']);
+});
+test('blank early readings trigger a focused third pass on the existing photos',()=>{assert.equal(reconcileCritical([{barcode:a}],{observations:[]}).needsThird,true);});

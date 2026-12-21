@@ -8,7 +8,7 @@ const quotaMessage="A cota gratuita diária da IA foi esgotada. Preencha ou conf
 const quotaError=e=>Number(e?.code)===4006||/4006:|daily free allocation|daily.*neuron|neuron.*daily/i.test(String(e?.message||""));
 const uuid=/^[a-f0-9-]{36}$/i;
 const prompt="A loja se chama MELLU e coloca etiquetas de preço próprias nas embalagens. Ignore a palavra MELLU, o logotipo MELLU COSMÉTICOS e os preços dessas etiquetas ao identificar o produto. MELLU nunca deve ser retornado como marca, nome, linha ou variante. Leia a marca e o nome originais impressos na embalagem pelo fabricante. Se a etiqueta esconder esses dados e eles não estiverem visíveis em outra foto, retorne null nos respectivos campos, sem usar o nome da loja nem inventar informações. Leia esta foto de UMA embalagem. Extraia somente informações claramente visíveis, sem completar letras ou números cortados. Responda JSON: {\"brand\":marca ou null,\"name\":nome comercial/tipo E linha do produto, copiando os dois textos, ou null,\"specifications\":variante essencial de identificação, como fragrância ou cor, ou null,\"content\":peso ou volume líquido com unidade, por exemplo 500 g ou 200 ml, ou null,\"barcode\":dígitos impressos abaixo das barras, como string, ou null,\"internal_code\":código interno/SKU claramente impresso que não seja o código de barras, como string, ou null,\"validity\":validade como impressa ou null}. A descrição será marca + nome + variante + peso/volume. Priorize o rótulo FRONTAL para marca, nome e variante; use outras faces para completar peso/volume. Não use fabricante/distribuidor/endereço como nome, não inclua propaganda, benefícios, ingredientes extensos, lote, composição, número de aplicações nem validade na descrição. Preserve todos os dígitos e zeros iniciais do código; se somente parte dos dígitos estiver legível, copie exatamente essa parte, sem completar. Não confunda fabricação ou lote com validade. Nunca classifique lote, fabricação ou validade como código interno. O código de barras pode estar de lado ou invertido: leia na orientação correta. Inclua o primeiro dígito separado à esquerda das barras e o último à direita; não confunda o código interno com EAN/UPC.";
-const fastPrompt=prompt+" Inclua também brand_complete (booleano). Para brand, copie somente o logotipo inteiro: se o começo ou o fim da palavra estiver cortado, oculto pela curvatura ou sem leitura segura, use brand=null e brand_complete=false. Quando o logotipo estiver inteiro, brand_complete=true. Inclua sufixos do próprio logotipo, como PRO. Não complete a marca por semelhança ou memória.";
+const fastPrompt=prompt+" Prioridade máxima: a VALIDADE. Procure carimbos na tampa, no fundo e perto das barras, inclusive de lado. Transcreva meses impressos como JAN/2028 ou OUT/27 sem tratar como ilegíveis. Preserve o código interno/REF/SKU separadamente do EAN e do lote. "+" Inclua também brand_complete (booleano). Para brand, copie somente o logotipo inteiro: se o começo ou o fim da palavra estiver cortado, oculto pela curvatura ou sem leitura segura, use brand=null e brand_complete=false. Quando o logotipo estiver inteiro, brand_complete=true. Inclua sufixos do próprio logotipo, como PRO. Não complete a marca por semelhança ou memória.";
 async function readLabelTogether(images,model,env){
  const direct=env.MELLU_GEMINI_API_KEY;
  const ai=aiClient(env);
@@ -69,7 +69,7 @@ export default async(req,context)=>{
   }
   const extracted=await Promise.all(images.map(async (img,imageIndex)=>{
    const bytes=Buffer.from(img.data,"base64"),id=createHash("sha256").update(bytes).digest("hex");
-   const cacheKey=((model.includes("flash-lite")||model.startsWith("gpt-"))?"ocr/v8-double-check/":"ocr/v4-store-label/")+model+"/"+id;
+   const cacheKey=((model.includes("flash-lite")||model.startsWith("gpt-"))?"ocr/v9-label-dates/":"ocr/v4-store-label/")+model+"/"+id;
    let result=probe?null:await store.get(cacheKey,{type:"json"});
    const cached=!!result,ocrStart=Date.now();
    if(!probe)await store.set("images/"+id,bytes,{metadata:{contentType:img.mimeType},onlyIfNew:true});
@@ -108,7 +108,7 @@ export default async(req,context)=>{
   async function independentCheck(pass){
    const groups=[];for(let i=0;i<photoIds.length;i+=3)groups.push(photoIds.slice(i,i+3));
    const reports=await Promise.all(groups.map(async group=>{
-    const key="verification/v1/"+verifyModel+"/"+pass+"/"+createHash("sha256").update(group.join("|")).digest("hex");
+    const key="verification/v2-label-dates/"+verifyModel+"/"+pass+"/"+createHash("sha256").update(group.join("|")).digest("hex");
     const previous=await store.get(key,{type:"json"});if(previous)return previous;
     const images=await Promise.all(group.map(async id=>{const p=await store.getWithMetadata("images/"+id,{type:"arrayBuffer"});if(!p)throw Error("Foto não encontrada.");return {mimeType:p.metadata.contentType,data:Buffer.from(p.data).toString("base64")};}));
     const r=await aiClient(env).models.generateContent({purpose:"verify",contents:[{role:"user",parts:[{text:verificationPrompt+(pass===3?" Faça uma NOVA transcrição independente: confira cada dígito e o contexto da validade, sem usar valores de leituras anteriores.":"")},...images.map(inlineData=>({inlineData}))]}]});
@@ -178,6 +178,7 @@ export default async(req,context)=>{
    const correctedProduct=mergeReadings([{...corrected,barcode:product.barcode,validity:product.validity,barcode_conflict:false}]);
    if(correctedProduct.name){
     product.name=correctedProduct.name;
+    for(const field of ["brand","product_name","variation","content"])if(correctedProduct[field])product[field]=correctedProduct[field];
     product.requires_manual_name=false;
     product.partial_description="";
    }
