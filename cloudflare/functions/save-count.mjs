@@ -12,8 +12,8 @@ export default async(req,context)=>{
  if(!uuid.test(d.request_id)||!uuid.test(d.analysis_id)||!Number.isSafeInteger(d.quantity)||d.quantity<0||typeof d.location!=="string"||!d.location.trim()||d.location.length>120)throw Error("Quantidade ou localização inválida.");
  const store=storeFor(context),analysis=await store.get("analyses/"+d.analysis_id,{type:"json"});
  if(!analysis)throw Error("Leitura não encontrada. Analise as fotos novamente.");
- const chosen=identifierForSave({barcode:d.barcode,internal_code:d.internal_code});
- if(!chosen.identifier)throw Error(chosen.barcode_status==="invalid"?"Código EAN/UPC inválido. Corrija os dígitos ou informe o código interno do produto.":"Informe um EAN/UPC válido ou um código interno para identificar o produto.");
+ const chosen=identifierForSave({barcode:d.barcode,internal_code:d.internal_code,barcode_confirmed_manually:d.barcode_confirmed_manually});
+ if(!chosen.identifier)return json({error:"Confira o código de barras digitado. Corrija os números ou confirme manualmente o código impresso; ele não será substituído pelo código interno.",code:"BARCODE_REQUIRED",field:"barcode",retryable:false},422);
  const key="products/"+encodeURIComponent(chosen.identifier)+"/"+d.request_id;
  const old=await store.get(key,{type:"json"});
  if(old&&(old.analysis_id!==d.analysis_id||old.quantity!==d.quantity||old.location!==d.location.trim()))return json({error:"Identificador já utilizado com outros dados."},409);

@@ -30,7 +30,15 @@ test("saves valid UPC-A as a validated GTIN",async()=>{
  const s=await setup(),response=await s.run({request_id:requestId,analysis_id:analysisId,quantity:2,location:"Mostruário",barcode:"036 000-291452",internal_code:"SKU-47"});
  assert.equal(response.status,200);assert.equal(s.posts[0].codigo,"036000291452");assert.equal(s.posts[0].estoque_real,2);
 });
-test("blocks an invalid check digit unless an internal code is supplied",async()=>{
- const s=await setup(),response=await s.run({request_id:requestId,analysis_id:analysisId,quantity:1,location:"Estoque",barcode:"4006381333932"});
- assert.equal(response.status,503);assert.match((await response.json()).error,/inválido/);assert.equal(s.posts.length,0);
+test("blocks an unconfirmed invalid barcode even when a SKU exists",async()=>{
+ const s=await setup(),response=await s.run({request_id:requestId,analysis_id:analysisId,quantity:1,location:"Estoque",barcode:"4006381333932",internal_code:"SKU-47"});
+ assert.equal(response.status,422);assert.equal((await response.json()).code,"BARCODE_REQUIRED");assert.equal(s.posts.length,0);
+});
+
+test('manually confirmed barcode and SKU survive save and confirmed retry without duplication',async()=>{
+ const s=await setup(),d={request_id:requestId,analysis_id:analysisId,quantity:0,location:'TESTE',barcode:'0042882983065',internal_code:'REF-47',barcode_confirmed_manually:true};
+ assert.equal((await s.run(d)).status,200);assert.equal(s.posts[0].codigo,d.barcode);
+ const saved=[...s.records.entries()].find(([k])=>k.startsWith('products/'))[1];
+ assert.equal(saved.product.internal_code,d.internal_code);assert.equal(saved.product.barcode,d.barcode);assert.equal(saved.product.barcode_status,'manual');
+ assert.equal((await s.run(d)).status,200);assert.equal(s.posts.length,1);
 });

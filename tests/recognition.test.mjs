@@ -32,7 +32,7 @@ test('combines multi-photo readings and surfaces code divergence for correction'
  assert.equal(product.internal_code,'SKU-47');
 });
 test('allows explicitly marked internal identifiers without calling them GTINs',()=>{
- assert.deepEqual(identifierForSave({barcode:'4006381333932',internal_code:'SKU-47'}),{identifier:'INTERNO: SKU-47',barcode:'',internal_code:'SKU-47',barcode_status:'pending'});
+ assert.deepEqual(identifierForSave({internal_code:'SKU-47'}),{identifier:'INTERNO: SKU-47',barcode:'',internal_code:'SKU-47',barcode_status:'pending'});
  assert.deepEqual(identifierForSave({barcode:'036000291452'}),{identifier:'036000291452',barcode:'036000291452',internal_code:'',barcode_status:'validated'});
  assert.equal(identifierForSave({barcode:'4006381333932'}).identifier,'');
 });
@@ -60,3 +60,19 @@ test('a sticker alone requires a manual product name',()=>{
 
 test('EAN identification retains a separately printed internal code',()=>{const r=identifierForSave({barcode:'036000291452',internal_code:' REF-47 '});assert.equal(r.identifier,'036000291452');assert.equal(r.internal_code,'REF-47');});
 test('product details remain structured as well as in the full description',()=>{const p=mergeReadings([{brand:'Marca',name:'Máscara Blend',specifications:'Nutrição',content:'300 g'}]);assert.equal(p.brand,'Marca');assert.equal(p.product_name,'Máscara Blend');assert.equal(p.variation,'Nutrição');assert.equal(p.content,'300 g');});
+
+test('never silently replaces an entered barcode with the SKU, but permits explicit manual confirmation',()=>{
+ const raw={barcode:'0042882983065',internal_code:'SKU-47'};
+ assert.equal(identifierForSave(raw).identifier,'');
+ const saved=identifierForSave({...raw,barcode_confirmed_manually:true});
+ assert.equal(saved.barcode,raw.barcode);assert.equal(saved.internal_code,'SKU-47');assert.equal(saved.barcode_status,'manual');
+ assert.equal(identifierForSave({...raw,barcode_confirmed_manually:'true'}).identifier,'');
+ assert.equal(identifierForSave({barcode:'123',internal_code:'SKU',barcode_confirmed_manually:true}).identifier,'');
+});
+test('complementary hair identity details survive multiple views without dropping expiry or codes',()=>{
+ const p=mergeReadings([{brand:'NOUÉ',name:'Condicionador Tonalizante',specifications:'Para cabelos grisalhos e brancos'},
+ {specifications:'Prata 9.01',content:'300 ml',barcode:'7891234567895',internal_code:'REF-7',validity:'JAN/2028'},
+ {specifications:'para cabelos grisalhos e brancos'}]);
+ assert.match(p.name,/Condicionador Tonalizante/);assert.match(p.name,/cabelos grisalhos e brancos/);assert.match(p.name,/Prata 9.01/);
+ assert.equal(p.name.toLowerCase().split('cabelos grisalhos').length,2);assert.equal(p.validity,'JAN/2028');assert.equal(p.internal_code,'REF-7');
+});

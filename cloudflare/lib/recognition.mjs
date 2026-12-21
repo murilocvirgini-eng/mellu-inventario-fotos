@@ -21,10 +21,12 @@ export function barcodeDigits(value){
  // OCR may add spaces or punctuation, but never insert or infer digits.
  return String(value).normalize("NFKC").replace(/[^0-9]/g,"");
 }
-export function identifierForSave({barcode="",internal_code=""}={}){
+export function identifierForSave({barcode="",internal_code="",barcode_confirmed_manually=false}={}){
  const code=barcodeDigits(barcode);
  const internal=String(internal_code||"").trim().replace(/\s+/g," ").slice(0,80);
  if(validEAN(code))return {identifier:code,barcode:code,internal_code:internal,barcode_status:"validated"};
+ if(code&&barcode_confirmed_manually===true&&/^[0-9]{8,20}$/.test(code))return {identifier:code,barcode:code,internal_code:internal,barcode_status:"manual",barcode_confirmed_manually:true};
+ if(code)return {identifier:"",barcode:code,internal_code:internal,barcode_status:"invalid"};
  if(internal)return {identifier:"INTERNO: "+internal,barcode:"",internal_code:internal,barcode_status:"pending"};
  return {identifier:"",barcode:"",internal_code:"",barcode_status:code?"invalid":"missing"};
 }
@@ -43,8 +45,12 @@ export function mergeReadings(results){
   .replace(/^[\s·|,;:/–—-]+|[\s·|,;:/–—-]+$/g,"")
   .replace(/\s+/g," ").trim();
  const pick=field=>results.filter(x=>field!=="brand"||x.brand_complete!==false).map(x=>labelText(x[field])).filter(Boolean).sort((a,b)=>b.length-a.length)[0]||"";
+ // Keep complementary identity details seen on different faces, rather than just the longest.
+ const normalized=v=>v.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+ const variants=results.map(x=>labelText(x.specifications)).filter(Boolean);
+ const variation=variants.filter((v,i)=>!variants.some((other,j)=>j!==i&&normalized(other).includes(normalized(v))&&(other.length>v.length||j<i))).join("; ");
  const name=pick("name");
- const parts=[pick("brand"),name,pick("specifications"),pick("content")];
+ const parts=[pick("brand"),name,variation,pick("content")];
  const description=parts.filter((v,i)=>v&&!parts.slice(0,i).some(p=>p.toLowerCase().includes(v.toLowerCase()))).join(" · ").slice(0,300);
  const dates=[...new Set(results.map(x=>String(x.validity||"").trim()).filter(Boolean))];
  const parsed=dates.map(expiryParts);
@@ -55,6 +61,6 @@ export function mergeReadings(results){
  }
  const fullDate=parsed.findIndex(d=>d&&d.day!==null);
  const validity=dates[fullDate>=0?fullDate:0]||"";
- return {brand:pick("brand"),product_name:name,variation:pick("specifications"),content:pick("content"),name:name?description:"",partial_description:name?"":description,requires_manual_name:!name,barcode,barcode_status:barcodeStatus,barcode_candidates:codes,
+ return {brand:pick("brand"),product_name:name,variation,content:pick("content"),name:name?description:"",partial_description:name?"":description,requires_manual_name:!name,barcode,barcode_status:barcodeStatus,barcode_candidates:codes,
   internal_code:internalCode,internal_code_candidates:internalCodes,validity};
 }

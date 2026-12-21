@@ -22,3 +22,5 @@
 .androidCameraControls select{width:100%;margin-top:5px;padding:9px;border-radius:8px;background:#fff;color:#23342d;font-size:13px}
 .androidCameraControls input{margin:5px 0 0;padding:0;width:100%;accent-color:#a7d7ac}
 .androidCameraControls p{grid-column:1/-1;font-size:11px;margin:0;color:#c9dccc}
+
+.barcodeConfirmation{display:flex;align-items:flex-start;gap:10px;font-size:14px;margin:12px 0}.barcodeConfirmation input[type=checkbox]{width:auto;flex:none;margin:3px 0}
