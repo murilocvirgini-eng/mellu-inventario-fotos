@@ -50,3 +50,13 @@ test('barcode review blocks silent SKU fallback and editing resets manual confir
  $('manualBarcodeConfirm').checked=true;ctx.updateControls();assert.equal($('save').disabled,false);
  $('productEAN').value='0042882983066';$('productEAN').input();assert.equal($('manualBarcodeConfirm').checked,false);assert.equal($('save').disabled,true);
 });
+test('manual validity text unlocks the form, and clearing a required validity blocks it again',async()=>{
+ const app=await readFile(new URL('../app.js',import.meta.url),'utf8');const fields=new Map();
+ const $=id=>{if(!fields.has(id))fields.set(id,{value:'',setAttribute(){}});return fields.get(id);};
+ const ctx=vm.createContext({$,identifierForSave,reading:{product:{requires_manual_validity:true}},processing:false,saving:false,storageBroken:false,photos:['photo']});
+ $('productName').value='MARCO BONI · Escova profissional';$('productEAN').value='7896025525009';$('internalCode').value='7333';
+ vm.runInContext(app.slice(app.indexOf('function updateControls()'),app.indexOf('function invalidate()')),ctx);
+ ctx.updateControls();assert.equal($('save').disabled,true);
+ for(const value of ['Indeterminado','Indeterminada','Não se aplica','Texto conferido na embalagem']){$('productValidity').value=value;ctx.updateControls();assert.equal($('save').disabled,false);}
+ $('productValidity').value='  ';ctx.updateControls();assert.equal($('save').disabled,true);
+});

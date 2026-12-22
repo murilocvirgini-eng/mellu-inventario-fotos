@@ -37,3 +37,8 @@ test('unconfirmed barcode correction survives queue and does not block other cou
  row.children[6].children[0].checked=true;row.children[7].onclick();await s.ctx.sync();
  assert.equal(s.entries[0].status,'confirmed');assert.equal(s.sent.at(-1).barcode,'0042882983065');assert.equal(s.sent.at(-1).internal_code,'REF-47');assert.equal(s.sent.at(-1).barcode_confirmed_manually,true);assert.equal(s.sent.at(-1).request_id,'request-1');
 });
+test('a queued count accepts Indeterminado without changing quantity, codes or request id',async()=>{
+ const s=setup();await s.ctx.sync();const row=s.$('events').children.find(r=>r.children[0].textContent==='Produto 1');
+ row.children[3].children[0].value='Indeterminado';row.children[4].onclick();await s.ctx.sync();
+ assert.equal(s.entries[0].status,'confirmed');assert.equal(s.sent.at(-1).validity,'Indeterminado');assert.equal(s.sent.at(-1).quantity,1);assert.equal(s.sent.at(-1).request_id,'request-1');
+});

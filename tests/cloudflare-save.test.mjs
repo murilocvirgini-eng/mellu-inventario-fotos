@@ -56,3 +56,14 @@ test('manually confirmed barcode and SKU survive save and confirmed retry withou
  assert.equal(saved.product.internal_code,d.internal_code);assert.equal(saved.product.barcode,d.barcode);assert.equal(saved.product.barcode_status,'manual');
  assert.equal((await s.run(d)).status,200);assert.equal(s.posts.length,1);
 });
+for(const value of ['Indeterminado','Indeterminada','Sem prazo de validade','Não se aplica','Conforme embalagem: indeterminada'])test('preserves entered validity text in Sheets and count record: '+value,async()=>{
+ const s=await setup();s.records.get('analyses/'+analysisId).product.requires_manual_validity=true;
+ const payload={request_id:requestId,analysis_id:analysisId,quantity:0,location:'TESTE',barcode:'7891234567895',internal_code:'7333',validity:value};
+ assert.equal((await s.run(payload)).status,200);assert.equal(s.posts[0].validade,value);
+ const saved=[...s.records.entries()].find(([k])=>k.startsWith('products/'))[1];assert.equal(saved.product.validity,value);assert.equal(saved.product.internal_code,'7333');
+ assert.equal((await s.run(payload)).status,200);assert.equal(s.posts.length,1);
+});
+test('indefinite validity from the original reading is retained when an older client omits the field',async()=>{
+ const s=await setup();s.records.get('analyses/'+analysisId).product.validity='Indeterminada';s.records.get('analyses/'+analysisId).product.requires_manual_validity=true;
+ assert.equal((await s.run({request_id:requestId,analysis_id:analysisId,quantity:0,location:'TESTE',barcode:'7891234567895'})).status,200);assert.equal(s.posts[0].validade,'Indeterminada');
+});
